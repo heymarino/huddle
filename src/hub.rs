@@ -90,6 +90,7 @@ fn map_app_word(app: &str) -> &'static str {
         "kimi" | "kimi-code" | "kimi-cli" => "kimi",
         "grok" | "grok-cli" => "grok",
         "antigravity" | "agy" => "agy",
+        "cursor" | "cursor-agent" => "cursor",
         _ => "",
     }
 }
@@ -928,7 +929,7 @@ impl Hub {
         all: &BTreeMap<String, TermRecord>,
     ) -> Result<TermRecord, crate::backend::BackendError> {
         let kind = detect_kind(&rec);
-        if kind.is_empty() {
+        if !config::MAIN_KINDS.contains(&kind) {
             return Ok(rec);
         }
 
@@ -2317,7 +2318,7 @@ fn in_scope(a: &AgentRecord, scope: &str) -> bool {
 
 fn needs_adoption(rec: &TermRecord) -> bool {
     let kind = detect_kind(rec);
-    if kind.is_empty() {
+    if !config::MAIN_KINDS.contains(&kind) {
         return false;
     }
     let tier = rec.labels.get(LABEL_TIER).map(String::as_str).unwrap_or("");
@@ -2345,6 +2346,10 @@ pub fn to_agent_record(rec: &TermRecord) -> Option<AgentRecord> {
     let mut kind = rec.labels.get(LABEL_KIND).cloned().unwrap_or_default();
     if tier == "main" {
         let detected = detect_kind(rec);
+        if (!kind.is_empty() && !config::MAIN_KINDS.contains(&kind.as_str()))
+            || (!detected.is_empty() && !config::MAIN_KINDS.contains(&detected)) {
+            return None;
+        }
         if detected.is_empty() {
             let managed = rec
                 .labels
@@ -2545,6 +2550,22 @@ mod tests {
         assert_eq!(long, "matrix-runtime-rs-reborn-project-claude");
         let taken: BTreeSet<String> = [long.clone()].into_iter().collect();
         assert_eq!(unique_main_id(&long, &taken), "matrix-runtime-rs-reborn-projec-claude-2");
+    }
+
+    #[test]
+    fn cursor_is_only_visible_to_huddle_as_a_labeled_subagent() {
+        let mut rec = TermRecord {
+            state: "live".into(), reported: true, has_status: true,
+            status_app: "cursor-agent".into(), ..Default::default()
+        };
+        assert!(!needs_adoption(&rec));
+        assert!(to_agent_record(&rec).is_none());
+        rec.labels.insert(LABEL_ID.into(), "probe".into());
+        rec.labels.insert(LABEL_KIND.into(), "cursor".into());
+        rec.labels.insert(LABEL_TIER.into(), "main".into());
+        assert!(to_agent_record(&rec).is_none());
+        rec.labels.insert(LABEL_TIER.into(), "sub".into());
+        assert_eq!(to_agent_record(&rec).unwrap().kind, "cursor");
     }
 
     #[test]

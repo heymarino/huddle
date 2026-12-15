@@ -4,3 +4,4 @@ README.zh-CN.md
 agents.json
 herdr-plugin.toml
 references/setup.md
+hooks/cursor-hc-status.sh

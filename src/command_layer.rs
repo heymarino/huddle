@@ -2115,11 +2115,19 @@ pub fn resolve_main_start_profile(
 ) -> Result<Profile, HubError> {
     let cli = cli.trim();
     let profile_name = profile_name.trim();
-    let kinds_list = config::KINDS.join(", ");
+    let kinds_list = config::MAIN_KINDS.join(", ");
+
+    let main_profile = |p: &Profile| {
+        if config::MAIN_KINDS.contains(&p.kind.as_str()) {
+            Ok(p.clone())
+        } else {
+            Err(HubError::refused(format!("{} is a subagent-only profile", p.name)))
+        }
+    };
 
     if !profile_name.is_empty() {
         if let Some(p) = cfg.profiles.get(profile_name) {
-            return Ok(p.clone());
+            return main_profile(p);
         }
         if !cfg.profile_order.is_empty() {
             return Err(HubError::refused(format!(
@@ -2132,7 +2140,7 @@ pub fn resolve_main_start_profile(
         )));
     }
     if !cli.is_empty() {
-        if config::KINDS.contains(&cli) {
+        if config::MAIN_KINDS.contains(&cli) {
             if let Some(m) = cfg.mains.get(cli) {
                 return Ok(m.clone());
             }
@@ -2145,7 +2153,7 @@ pub fn resolve_main_start_profile(
             });
         }
         if let Some(p) = cfg.profiles.get(cli) {
-            return Ok(p.clone());
+            return main_profile(p);
         }
         if !cfg.profile_order.is_empty() {
             return Err(HubError::refused(format!(

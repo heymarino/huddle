@@ -1337,7 +1337,7 @@ fn run_selftest(args: &[String]) -> Result<(), CliErr> {
         } else if let Some(v) = a.strip_prefix("--timeout=") {
             opts.timeout_secs = parse_timeout("selftest", v, true)?;
         } else if a == "-h" || a == "--help" {
-            println!("usage: huddle selftest [claude|codex|kimi|grok|agy...] [--backend hc|herdr] [--keep] [--timeout S]");
+            println!("usage: huddle selftest [claude|codex|kimi|grok|agy|cursor...] [--backend hc|herdr] [--keep] [--timeout S]");
             return Ok(());
         } else if a.starts_with('-') {
             return Err(unknown_flag("selftest", a));

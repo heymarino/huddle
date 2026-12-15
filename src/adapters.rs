@@ -9,7 +9,7 @@ const CODEX_HOOK_BLOCKER: &str = "Codex asks to trust a hook; your user opens co
 const KIMI_FALLBACK_MODEL: &str = "kimi-code/k3.1-pro";
 
 pub fn instructions_flag(kind: &str) -> bool {
-    !matches!(kind, "kimi" | "agy")
+    !matches!(kind, "kimi" | "agy" | "cursor")
 }
 
 pub fn needs_marker(kind: &str) -> bool {
@@ -135,6 +135,13 @@ pub fn startup_gate(
         _ => {}
     }
     None
+}
+
+// Before Cursor signs in it does not emit the lifecycle hooks that hc waits for.
+pub fn cursor_login_required(screen: &str) -> bool {
+    screen.lines().rev().filter(|line| !line.trim().is_empty()).take(4).any(|line| {
+        matches!(line.trim(), "Press any key to log in..." | "Press any key to log in…")
+    })
 }
 
 pub fn blocker(kind: &str, screen: &str) -> &'static str {
@@ -429,6 +436,15 @@ pub fn kimi_default_model() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_login_screen_is_not_an_idle_agent() {
+        assert!(cursor_login_required("v2026.12.10\n    Press any key to log in...  \n\n"));
+        assert!(cursor_login_required("Press any key to log in…"));
+        assert!(!cursor_login_required("Explain the phrase Press any key to log in..."));
+        assert!(!cursor_login_required("Press any key to log in...\na\nb\nc\nd"));
+        assert!(!cursor_login_required("Ready"));
+    }
 
     #[test]
     fn launch_args_gates_and_first_message() {

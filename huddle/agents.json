@@ -45,6 +45,13 @@
       "use": "Codex. Work one line of reasoning carries: a feature or module, a refactor inside one area, run-fail-fix against a test or build."
     },
     {
+      "name": "cursor",
+      "kind": "cursor",
+      "args": [],
+      "after_start": [],
+      "use": "Cursor Agent for focused implementation and testing using the CLI's configured model and permissions."
+    },
+    {
       "name": "kimi",
       "kind": "kimi",
       "args": [

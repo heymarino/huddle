@@ -9,6 +9,7 @@ pub fn display_name(kind: &str) -> &str {
         "kimi" => "Kimi",
         "grok" => "Grok",
         "agy" => "Antigravity",
+        "cursor" => "Cursor Agent",
         _ => kind,
     }
 }

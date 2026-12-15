@@ -204,11 +204,18 @@ impl Backend for HcBackend {
         let raw = run_hc(&bin, &["get", addr, "--json"])?;
         match json::from_str::<Value>(&raw) {
             Ok(Value::Object(g)) => {
-                let rec = map_get_object(&g);
+                let mut rec = map_get_object(&g);
                 if rec.address != addr {
                     return Err(BackendError::Other(
                         "hc returned a mismatched terminal".into(),
                     ));
+                }
+                // Cursor has no lifecycle event for entering a shell approval dialog.
+                if rec.status_state == "working" && rec.status_app == "cursor-agent"
+                    && rec.labels.get("huddle.tier").is_some_and(|tier| tier == "sub")
+                    && self.read(addr, 0).is_ok_and(|screen| cursor_shell_approval(&screen))
+                {
+                    rec.status_state = "blocked".into();
                 }
                 Ok(rec)
             }
@@ -607,9 +614,30 @@ fn map_get_object(g: &Object) -> TermRecord {
     rec
 }
 
+fn cursor_shell_approval(screen: &str) -> bool {
+    let mut question = false;
+    for line in screen.lines().rev().take(10) {
+        let line = line.trim().trim_start_matches('→').trim_start();
+        if line == "Run (once) (y)" {
+            question = true;
+        } else if question && line == "Run this command?" {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_requires_a_visible_approval_menu() {
+        let dialog = "Run this command?\n Not in allowlist: ./probe\n → Run (once) (y)\n  Skip & tell the agent what to do instead (esc or n)";
+        assert!(cursor_shell_approval(dialog));
+        assert!(!cursor_shell_approval("Run this command?"));
+        assert!(!cursor_shell_approval(&format!("{dialog}\n{}", "output\n".repeat(12))));
+    }
 
     #[test]
     fn parse_hc_snapshot_and_events() {

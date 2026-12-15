@@ -50,6 +50,24 @@ pub fn find_transcript_in_home(
             }
             String::new()
         }
+        "cursor" => {
+            let mut candidates = Vec::new();
+            for project in child_dirs(&home.join(".cursor").join("projects")) {
+                for chat in child_dirs(&project.join("agent-transcripts")) {
+                    let Some(id) = chat.file_name().and_then(|s| s.to_str()) else { continue };
+                    if !session_id.is_empty() && session_id != id { continue; }
+                    let path = chat.join(format!("{id}.jsonl"));
+                    if path.is_file() { candidates.push(path); }
+                }
+            }
+            if !marker.is_empty() {
+                return find_recent_matching(candidates, launched_at_secs, |p| file_has_user_marker("cursor", p, marker));
+            }
+            if !session_id.is_empty() && candidates.len() == 1 {
+                return candidates[0].to_string_lossy().into_owned();
+            }
+            String::new()
+        }
         "codex" => {
             if marker.is_empty() {
                 return String::new();
@@ -228,10 +246,11 @@ pub fn last_answer(kind: &str, path: &str) -> String {
         return String::new();
     }
     match kind {
-        "claude" => claude_tail(path, 0),
+        "claude" => assistant_message_tail(path, 0, "type"),
         "codex" => codex_tail(path, 0),
         "kimi" => kimi_turn_end(path, 0).0,
         "grok" => grok_tail(path, 0),
+        "cursor" => assistant_message_tail(path, 0, "role"),
         "agy" => agy_tail(path, 0),
         _ => String::new(),
     }
@@ -248,9 +267,10 @@ pub fn answer_after(kind: &str, path: &str, offset: i64, prev_text: &str) -> (St
     }
     let eff = effective_transcript_path(kind, path);
     let text = match kind {
-        "claude" => claude_tail(&eff, offset),
+        "claude" => assistant_message_tail(&eff, offset, "type"),
         "codex" => codex_tail(&eff, offset),
         "grok" => grok_tail(&eff, offset),
+        "cursor" => assistant_message_tail(&eff, offset, "role"),
         "agy" => agy_tail(&eff, offset),
         _ => String::new(),
     };
@@ -323,8 +343,9 @@ fn line_has_user_marker(kind: &str, line: &str, marker: &str) -> bool {
     };
     let row_type = obj_str(&root, "type").unwrap_or_default();
     match kind {
-        "claude" => {
-            if row_type != "user" {
+        "claude" | "cursor" => {
+            let user = if kind == "cursor" { obj_str(&root, "role").as_deref() == Some("user") } else { row_type == "user" };
+            if !user {
                 return false;
             }
             let Some(Value::Object(msg)) = root.get("message") else {
@@ -391,13 +412,13 @@ fn line_has_user_marker(kind: &str, line: &str, marker: &str) -> bool {
     }
 }
 
-fn claude_tail(path: &str, offset: i64) -> String {
+fn assistant_message_tail(path: &str, offset: i64, role_key: &str) -> String {
     let mut last = String::new();
     for_each_jsonl_line(Path::new(path), offset, |line, _| {
         let Ok(Value::Object(root)) = json::from_str::<Value>(line) else {
             return true;
         };
-        if obj_str(&root, "type").as_deref() != Some("assistant") {
+        if obj_str(&root, role_key).as_deref() != Some("assistant") {
             return true;
         }
         let Some(Value::Object(msg)) = root.get("message") else {
@@ -581,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn transcript_discovery_and_parsers_for_all_5_clis() {
+    fn transcript_discovery_and_parsers_for_supported_clis() {
         let home = std::env::temp_dir().join(format!("huddle-tr-test-{}", random_hex(4)));
         let now = now_unix_f64();
         let marker = "[huddle] subagent test of api-claude (m-deadbeef)";
@@ -596,6 +617,18 @@ mod tests {
         assert_eq!(Path::new(&got), claude_file);
         let (ans, ok, _) = answer_after("claude", &got, 0, "");
         assert!(ok && ans == "CLAUDE-ANS");
+
+        let cursor_file = home.join(".cursor/projects/project/agent-transcripts/chat/chat.jsonl");
+        let earlier = r#"{"role":"assistant","message":{"content":[{"type":"text","text":"old"}]}}"#;
+        let request = r#"{"role":"user","message":{"content":[{"type":"text","text":"unique-marker"}]}}"#;
+        let reply = r#"{"role":"assistant","message":{"content":[{"type":"text","text":"CURSOR-ANS"}]}}"#;
+        must_write(&cursor_file, &format!("{earlier}\n{request}\n{reply}\n"));
+        let got = find_transcript_in_home(&home, "cursor", "", "unique-marker", now);
+        assert_eq!(Path::new(&got), cursor_file);
+        assert!(find_transcript_in_home(&home, "cursor", "", "CURSOR-ANS", now).is_empty());
+        let offset = find_marker_offset("cursor", &got, "unique-marker").unwrap();
+        let (answer, ok, _) = answer_after("cursor", &got, offset, "old");
+        assert!(ok && answer == "CURSOR-ANS");
 
         // 2. Codex (by marker + task_complete).
         let codex_file = home.join(".codex/sessions/2026/11/26/rollout-1.jsonl");

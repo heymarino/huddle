@@ -881,6 +881,10 @@ impl Hub {
                     adapters::excerpt(&screen, 10)
                 ));
             }
+            // Never relay a sign-in URL or answer an authentication prompt.
+            if kind == "cursor" && adapters::cursor_login_required(&screen) {
+                return Err("Cursor is signed out. Run cursor-agent login in a separate terminal and retry.".into());
+            }
             let stop_msg = adapters::blocker(kind, &screen);
             if !stop_msg.is_empty() {
                 return Err(format!(

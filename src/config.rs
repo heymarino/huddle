@@ -7,7 +7,8 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy"];
+pub const MAIN_KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy"];
+pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy", "cursor"];
 pub const DEFAULT_MAX_CHILDREN: i64 = 4;
 pub const DEFAULT_MAX_SUBAGENTS: i64 = 10;
 
@@ -131,7 +132,7 @@ pub fn load_file(path: &Path) -> Result<Config, String> {
     }
 
     let mut mains = BTreeMap::new();
-    for &k in KINDS {
+    for &k in MAIN_KINDS {
         mains.insert(
             k.to_string(),
             Profile {
@@ -149,11 +150,11 @@ pub fn load_file(path: &Path) -> Result<Config, String> {
             return Err(format!("parse {}: \"main\" must be an object", path.display()));
         };
         for (kind, entry) in obj.iter() {
-            if !KINDS.contains(&kind.as_str()) {
+            if !MAIN_KINDS.contains(&kind.as_str()) {
                 return Err(format!(
                     "{}: main.{kind}: kind must be one of {}",
                     path.display(),
-                    KINDS.join(", ")
+                    MAIN_KINDS.join(", ")
                 ));
             }
             let Value::Object(pt) = entry else {
@@ -309,8 +310,25 @@ fn opt_str_array(
     }
 }
 
-/// Locates the executable for one of the five CLI kinds on PATH or known user install dirs.
+/// Locates the executable for a supported CLI kind on PATH or known user install dirs.
 pub fn find_cli(kind: &str) -> Option<PathBuf> {
+    if kind == "cursor" {
+        return ["cursor-agent", "agent"].iter()
+            .filter_map(|name| find_executable(name))
+            .filter_map(|path| path.canonicalize().ok())
+            .find(|real| is_cursor_executable(real));
+    }
+    find_executable(kind)
+}
+
+// Cursor installs both aliases into cursor-agent/versions/<version>/cursor-agent.
+fn is_cursor_executable(real: &Path) -> bool {
+    matches!(real.file_name().and_then(|s| s.to_str()), Some("cursor-agent" | "cursor-agent.exe"))
+        && real.parent().and_then(Path::parent)
+            .is_some_and(|dir| dir.ends_with(Path::new("cursor-agent").join("versions")))
+}
+
+fn find_executable(kind: &str) -> Option<PathBuf> {
     if let Some(found) = look_path(kind) {
         return Some(found);
     }
@@ -395,6 +413,13 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_only_cursor_install_layout() {
+        assert!(is_cursor_executable(Path::new("share/cursor-agent/versions/v1/cursor-agent")));
+        assert!(!is_cursor_executable(Path::new("bin/cursor-agent")));
+        assert!(!is_cursor_executable(Path::new(".grok/bin/agent-host")));
+    }
+
+    #[test]
     fn user_file_is_whole_config_with_builtin_fallbacks() {
         let skill = temp_dir("skill");
         let cfg_dir = temp_dir("user");
@@ -469,8 +494,13 @@ mod tests {
         let cfg = load_file(&p).expect("huddle/agents.json must load cleanly");
         assert_eq!(
             cfg.profile_order,
-            vec!["claude", "codex", "kimi", "kimi-scan", "grok", "agy", "agy-boost", "agy-swarm"]
+            vec!["claude", "codex", "cursor", "kimi", "kimi-scan", "grok", "agy", "agy-boost", "agy-swarm"]
         );
+        assert!(!cfg.mains.contains_key("cursor"));
+        assert!(cfg.profiles["cursor"].args.is_empty());
+        for (cli, profile) in [("cursor", ""), ("", "cursor")] {
+            assert!(crate::command_layer::resolve_main_start_profile(&cfg, cli, profile).is_err());
+        }
         assert_eq!(cfg.limits.max_children, 4);
         assert_eq!(cfg.limits.max_subagents, 10);
         assert_eq!(cfg.mains["grok"].args, vec!["--allow", "Bash(huddle *)"]);
