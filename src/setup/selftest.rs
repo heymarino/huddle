@@ -5,7 +5,8 @@ use crate::backend::{Backend, RunOptions, KIND_HC, KIND_HERDR};
 use crate::client;
 use crate::config::{self, Config};
 use crate::ipc::{
-    EmptyResult, FromInfo, LsResult, NameArgs, SpawnArgs, TurnOutcome, OP_CLOSE, OP_LS, OP_SPAWN,
+    AgentRecord, EmptyResult, FromInfo, LsResult, MeArgs, NameArgs, SpawnArgs, TurnOutcome,
+    OP_CLOSE, OP_LS, OP_ME, OP_SPAWN,
 };
 use crate::paths;
 use crate::util;
@@ -234,6 +235,28 @@ pub fn run_selftest(
                 return 1;
             }
         };
+
+        // Both backends assign an ID, but only an explicit name and activity
+        // satisfy the same introduction requirement as an interactive parent.
+        let intro = MeArgs {
+            name: Some(parent.from.env_val("HUDDLE_ID").to_string()),
+            doing: Some("Running huddle selftest".into()),
+            charter: None,
+        };
+        if let Err(e) = client::call_as::<_, AgentRecord>(
+            parent.from.clone(),
+            OP_ME,
+            Some(&intro),
+            Some(Duration::from_secs(20)),
+            true,
+        ) {
+            parent.cleanup();
+            if !opts.keep {
+                let _ = fs::remove_dir_all(&tmp_dir);
+            }
+            let _ = writeln!(stderr, "huddle selftest: introduce throwaway parent: {e}");
+            return 1;
+        }
 
         let mut max_par = cfg.limits.max_children.clamp(1, 3) as usize;
         if max_par > to_run.len() {
