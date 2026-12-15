@@ -48,16 +48,35 @@ pub fn find_hc() -> Result<PathBuf, String> {
     ))
 }
 
+// Huddle owns only local hc terminals. Remote addresses are machine/tN.
+// Keep the GUI and the user's hc CLI federated; reject nonlocal operations here.
+fn local_id(addr: &str) -> bool {
+    addr.strip_prefix('t').is_some_and(|id| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
+
+fn require_local(addr: &str) -> Result<(), BackendError> {
+    if local_id(addr) {
+        Ok(())
+    } else {
+        Err(BackendError::Other(
+            "Huddle requires a local hc terminal ID".into(),
+        ))
+    }
+}
+
 fn run_hc(bin: &PathBuf, args: &[&str]) -> Result<String, BackendError> {
     let out = Command::new(bin)
+        .env_remove("HC_MACHINE")
         .args(args)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| {
-            BackendError::Other(format!(
-                "hc {}: {e}",
-                args.first().copied().unwrap_or("")
-            ))
+            BackendError::Other(format!("hc {}: {e}", args.first().copied().unwrap_or("")))
         })?;
     if !out.status.success() {
         let code = out.status.code().unwrap_or(-1);
@@ -123,7 +142,7 @@ impl Backend for HcBackend {
                 continue;
             }
             let addr = obj_str(obj, "address").unwrap_or_default();
-            if addr.is_empty() {
+            if !local_id(&addr) {
                 continue;
             }
             live_items.push((
@@ -152,7 +171,10 @@ impl Backend for HcBackend {
                     }
                     if rec.address.is_empty() {
                         rec.address = addr.clone();
-                        rec.raw_address = addr;
+                        rec.raw_address = addr.clone();
+                    }
+                    if rec.address != addr {
+                        continue;
                     }
                     if rec.name.is_empty() {
                         rec.name = name;
@@ -177,10 +199,19 @@ impl Backend for HcBackend {
     }
 
     fn get(&self, addr: &str) -> Result<TermRecord, BackendError> {
+        require_local(addr)?;
         let bin = self.resolve_bin()?;
         let raw = run_hc(&bin, &["get", addr, "--json"])?;
         match json::from_str::<Value>(&raw) {
-            Ok(Value::Object(g)) => Ok(map_get_object(&g)),
+            Ok(Value::Object(g)) => {
+                let rec = map_get_object(&g);
+                if rec.address != addr {
+                    return Err(BackendError::Other(
+                        "hc returned a mismatched terminal".into(),
+                    ));
+                }
+                Ok(rec)
+            }
             _ => Err(BackendError::Other(format!(
                 "parse hc get {addr} --json: expected JSON object"
             ))),
@@ -195,6 +226,7 @@ impl Backend for HcBackend {
         if labels.is_empty() {
             return Ok(());
         }
+        require_local(addr)?;
         let bin = self.resolve_bin()?;
         let pairs: Vec<String> = labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let mut args: Vec<&str> = Vec::with_capacity(4 + pairs.len());
@@ -210,6 +242,7 @@ impl Backend for HcBackend {
     }
 
     fn read(&self, addr: &str, lines: usize) -> Result<String, BackendError> {
+        require_local(addr)?;
         let bin = self.resolve_bin()?;
         let lines_str = lines.to_string();
         let raw = run_hc(&bin, &["read", "--lines", &lines_str, "--", addr])?;
@@ -221,6 +254,7 @@ impl Backend for HcBackend {
     }
 
     fn send(&self, addr: &str, text: &str, if_status: &str) -> Result<(), BackendError> {
+        require_local(addr)?;
         let bin = self.resolve_bin()?;
         let mut args = vec!["send", "--json"];
         if !if_status.is_empty() {
@@ -235,6 +269,7 @@ impl Backend for HcBackend {
     }
 
     fn send_force(&self, addr: &str, text: &str) -> Result<(), BackendError> {
+        require_local(addr)?;
         let bin = self.resolve_bin()?;
         run_hc(&bin, &["send", "--json", "--force", "--", addr, text])?;
         Ok(())
@@ -244,6 +279,7 @@ impl Backend for HcBackend {
         if keys.is_empty() {
             return Ok(());
         }
+        require_local(addr)?;
         let bin = self.resolve_bin()?;
         let mut args = Vec::with_capacity(4 + keys.len());
         args.push("keys");
@@ -256,18 +292,21 @@ impl Backend for HcBackend {
     }
 
     fn interrupt(&self, addr: &str) -> Result<(), BackendError> {
+        require_local(addr)?;
         let bin = self.resolve_bin()?;
         run_hc(&bin, &["interrupt", "--json", "--", addr])?;
         Ok(())
     }
 
     fn kill(&self, addr: &str) -> Result<(), BackendError> {
+        require_local(addr)?;
         let bin = self.resolve_bin()?;
         run_hc(&bin, &["kill", "--json", "--", addr])?;
         Ok(())
     }
 
     fn remove(&self, addr: &str) -> Result<(), BackendError> {
+        require_local(addr)?;
         let bin = self.resolve_bin()?;
         run_hc(&bin, &["rm", "--json", "--", addr])?;
         Ok(())
@@ -283,6 +322,7 @@ impl Backend for HcBackend {
             owned.push("--keep".into());
         }
         if !opts.parent.is_empty() {
+            require_local(&opts.parent)?;
             owned.push("--parent".into());
             owned.push(opts.parent.clone());
         } else {
@@ -321,6 +361,7 @@ impl Backend for HcBackend {
             ));
         };
         let addr = obj_str(&o, "address").unwrap_or_default();
+        require_local(&addr)?;
         Ok(TermRecord {
             backend: KIND_HC.to_string(),
             address: addr.clone(),
@@ -342,6 +383,7 @@ impl Backend for HcBackend {
     ) -> Result<(), BackendError> {
         let bin = self.resolve_bin()?;
         let mut child = Command::new(&bin)
+            .env_remove("HC_MACHINE")
             .args(["events", "--json"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -429,7 +471,10 @@ pub fn parse_event_line(line: &str) -> Option<Event> {
             let mut records = Vec::with_capacity(terms.len());
             for v in terms.iter() {
                 if let Value::Object(o) = v {
-                    records.push(map_get_object(o));
+                    let rec = map_get_object(o);
+                    if local_id(&rec.address) {
+                        records.push(rec);
+                    }
                 }
             }
             return Some(Event::Snapshot {
@@ -447,7 +492,7 @@ pub fn parse_event_line(line: &str) -> Option<Event> {
         return None;
     };
     let terminal = obj_str(params, "terminal")?;
-    if terminal.is_empty() {
+    if !local_id(&terminal) {
         return None;
     }
     let ev_type = obj_str(params, "type")?;
@@ -458,10 +503,13 @@ pub fn parse_event_line(line: &str) -> Option<Event> {
             let Value::Object(o) = data? else {
                 return None;
             };
-            Some(Event::Created {
-                terminal,
-                record: map_get_object(o),
-            })
+            let mut record = map_get_object(o);
+            if !record.address.is_empty() && record.address != terminal {
+                return None;
+            }
+            record.address = terminal.clone();
+            record.raw_address = terminal.clone();
+            Some(Event::Created { terminal, record })
         }
         "foreground" => {
             let Value::Object(o) = data? else {
@@ -611,5 +659,55 @@ mod tests {
             }
             other => panic!("expected Labels, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn local_only_snapshot_and_live_events() {
+        let raw =
+            r#"{"terminals":[{"address":"t1q"},{"address":"lab/t1q"},{"address":"mac/t1q"}]}"#;
+        let Some(Event::Snapshot { records, .. }) = parse_event_line(raw) else {
+            panic!()
+        };
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].address, "t1q");
+        for kind in [
+            "created",
+            "labels",
+            "foreground",
+            "status",
+            "closed",
+            "exited",
+        ] {
+            let raw = r#"{"method":"event","params":{"terminal":"lab/t1","type":"KIND","data":{"address":"t1"}}}"#.replace("KIND",kind);
+            assert!(parse_event_line(&raw).is_none());
+        }
+        assert!(parse_event_line(r#"{"method":"event","params":{"terminal":"t1","type":"created","data":{"address":"lab/t1"}}}"#).is_none());
+    }
+
+    #[test]
+    fn reject_qualified_targets_before_invoking_hc() {
+        for bad in ["lab/t1q", "t2/t1", "", "dev", "t", "--on", "t1\n"] {
+            assert!(require_local(bad).is_err());
+        }
+        for good in ["t1", "t1q", "t20", "tzz"] {
+            assert!(require_local(good).is_ok());
+        }
+        let hc = HcBackend::with_bin(PathBuf::from("/unused"));
+        let check = |e: BackendError| assert!(e.to_string().contains("local hc terminal"));
+        check(hc.send("lab/t1", "hi", "").unwrap_err());
+        check(hc.send_force("lab/t1", "hi").unwrap_err());
+        check(hc.kill("lab/t1").unwrap_err());
+        check(hc.keys("lab/t1", &["enter"]).unwrap_err());
+        check(hc.remove("lab/t1").unwrap_err());
+        check(hc.interrupt("lab/t1").unwrap_err());
+        check(hc.read("lab/t1", 0).unwrap_err());
+        check(hc.get("lab/t1").unwrap_err());
+        check(
+            hc.run(&RunOptions {
+                parent: "lab/t1".into(),
+                ..Default::default()
+            })
+            .unwrap_err(),
+        );
     }
 }
