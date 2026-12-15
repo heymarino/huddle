@@ -50,6 +50,11 @@ pub fn find_transcript_in_home(
             }
             String::new()
         }
+        "dsh" => {
+            if marker.is_empty() { return String::new(); }
+            let files = child_files_matching(&home.join(".local/state/huddle-dsh/turns"), "", ".jsonl");
+            find_recent_matching(files, launched_at_secs, |p| file_has_user_marker("dsh", p, marker))
+        }
         "cursor" => {
             let mut candidates = Vec::new();
             for project in child_dirs(&home.join(".cursor").join("projects")) {
@@ -250,7 +255,7 @@ pub fn last_answer(kind: &str, path: &str) -> String {
         "codex" => codex_tail(path, 0),
         "kimi" => kimi_turn_end(path, 0).0,
         "grok" => grok_tail(path, 0),
-        "cursor" => assistant_message_tail(path, 0, "role"),
+        "cursor" | "dsh" => assistant_message_tail(path, 0, "role"),
         "agy" => agy_tail(path, 0),
         _ => String::new(),
     }
@@ -270,7 +275,7 @@ pub fn answer_after(kind: &str, path: &str, offset: i64, prev_text: &str) -> (St
         "claude" => assistant_message_tail(&eff, offset, "type"),
         "codex" => codex_tail(&eff, offset),
         "grok" => grok_tail(&eff, offset),
-        "cursor" => assistant_message_tail(&eff, offset, "role"),
+        "cursor" | "dsh" => assistant_message_tail(&eff, offset, "role"),
         "agy" => agy_tail(&eff, offset),
         _ => String::new(),
     };
@@ -343,8 +348,8 @@ fn line_has_user_marker(kind: &str, line: &str, marker: &str) -> bool {
     };
     let row_type = obj_str(&root, "type").unwrap_or_default();
     match kind {
-        "claude" | "cursor" => {
-            let user = if kind == "cursor" { obj_str(&root, "role").as_deref() == Some("user") } else { row_type == "user" };
+        "claude" | "cursor" | "dsh" => {
+            let user = if matches!(kind, "cursor" | "dsh") { obj_str(&root, "role").as_deref() == Some("user") } else { row_type == "user" };
             if !user {
                 return false;
             }
@@ -618,10 +623,16 @@ mod tests {
         let (ans, ok, _) = answer_after("claude", &got, 0, "");
         assert!(ok && ans == "CLAUDE-ANS");
 
+        let dsh_file = home.join(".local/state/huddle-dsh/turns/demo.jsonl");
         let cursor_file = home.join(".cursor/projects/project/agent-transcripts/chat/chat.jsonl");
         let earlier = r#"{"role":"assistant","message":{"content":[{"type":"text","text":"old"}]}}"#;
         let request = r#"{"role":"user","message":{"content":[{"type":"text","text":"unique-marker"}]}}"#;
         let reply = r#"{"role":"assistant","message":{"content":[{"type":"text","text":"CURSOR-ANS"}]}}"#;
+        must_write(&dsh_file, &format!("{earlier}\n{request}\n{reply}\n"));
+        let ds = find_transcript_in_home(&home, "dsh", "", "unique-marker", now);
+        assert_eq!(Path::new(&ds), dsh_file);
+        assert!(find_transcript_in_home(&home, "dsh", "", "CURSOR-ANS", now).is_empty());
+        assert_eq!(answer_after("dsh", &ds, 0, "").0, "CURSOR-ANS");
         must_write(&cursor_file, &format!("{earlier}\n{request}\n{reply}\n"));
         let got = find_transcript_in_home(&home, "cursor", "", "unique-marker", now);
         assert_eq!(Path::new(&got), cursor_file);

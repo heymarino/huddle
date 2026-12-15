@@ -91,6 +91,7 @@ fn map_app_word(app: &str) -> &'static str {
         "grok" | "grok-cli" => "grok",
         "antigravity" | "agy" => "agy",
         "cursor" | "cursor-agent" => "cursor",
+        "dsh" | "huddle-dsh" => "dsh",
         _ => "",
     }
 }

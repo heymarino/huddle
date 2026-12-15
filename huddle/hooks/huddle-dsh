@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Unix terminal adapter for DSH headless. Use the installed CLI's own provider."""
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import termios
+import tty
+
+
+def status(state):
+    print(f"\033]7501;state={state}:app=dsh\033\\", end="", flush=True)
+
+
+def read_turn():
+    # hc pastes the task, potentially with embedded newlines, then presses Enter.
+    buf = bytearray()
+    start, end = b"\x1b[200~", b"\x1b[201~"
+    while True:
+        chunk = os.read(0, 8192)
+        if not chunk or b"\x04" in chunk:
+            raise EOFError
+        buf.extend(chunk)
+        if len(buf) > 2_000_000:
+            raise ValueError("prompt too long")
+        if buf.endswith((b"\r", b"\n")) and (start not in buf or end in buf):
+            return buf.replace(start, b"").replace(end, b"").decode().replace("\r", "\n").strip()
+
+
+def isolate_project_env(command, directory):
+    # DSH can refuse to start if the project's dotenv declares proxy settings.
+    # Hide only that file in the child process. Never rewrite the original.
+    dot = Path.cwd() / ".env"
+    try:
+        dot.lstat()
+    except FileNotFoundError:
+        return command
+    if dot.is_symlink() or not dot.is_file():
+        raise ValueError("unsupported dotenv entry")
+    if sys.platform == "darwin":
+        literal = json.dumps(str(dot), ensure_ascii=False)
+        rule = f"(version 1)(allow default)(deny file-read-data file-write* (literal {literal}))"
+        return ["/usr/bin/sandbox-exec", "-p", rule, *command]
+    if sys.platform.startswith("linux") and shutil.which("bwrap"):
+        blank = directory / "empty"
+        blank.touch(mode=0o600, exist_ok=True)
+        return ["bwrap", "--die-with-parent", "--bind", "/", "/", "--dev", "/dev",
+                "--ro-bind", str(blank), str(dot), "--", *command]
+    raise RuntimeError("dotenv isolation unavailable")
+
+
+def run_turn(prompt, mode, session, patch):
+    permission = "read-only" if mode == "review" else "workspace-write"
+    command = ["dsh", "--profile", "headless", "--patch", str(patch), "--json",
+               "--permission-mode", permission, "--approval-policy", "never"]
+    if session:
+        command.extend(["--session-id", session])
+    command.append("-")
+    cmd = isolate_project_env(command, patch.parent)
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+        try:
+            output, _ = proc.communicate(prompt.encode(), timeout=600)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+    if proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, "dsh")
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "final":
+            continue
+        if (event.get("reason") or {}).get("kind") != "completed":
+            break
+        answer = event.get("text")
+        sid = event.get("sessionId") or session
+        if isinstance(answer, str) and answer.strip() and isinstance(sid, str) and sid:
+            return sid, answer
+    raise ValueError("missing completed DSH response")
+
+
+def record(log, role, text):
+    part = {"type": "text", "text": text}
+    with log.open("a", encoding="utf-8") as stream:
+        print(json.dumps({"role": role, "message": {"content": [part]}}), file=stream)
+
+
+def stop(*_):
+    raise SystemExit
+
+
+def main():
+    if sys.argv[1:] in (["--version"], ["-V"]):
+        os.execlp("dsh", "dsh", "--version")
+    if sys.argv[1:] not in (["review"], ["execute"]):
+        sys.exit("usage: huddle-dsh execute|review")
+    os.umask(0o077)
+    root = Path.home() / ".local/state/huddle-dsh/turns"
+    root.mkdir(parents=True, exist_ok=True)
+    log = root / (secrets.token_hex(16) + ".jsonl")
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, stop)
+    with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+        patch = Path(tmp) / "limits.yml"
+        patch.write_text("".join(f"- id: {name}\n  disabled: true\n" for name in (
+            "tool-subagent", "tool-subagent-fork", "tool-subagent-control", "tool-workflow"
+        )), encoding="utf-8")
+        session = None
+        saved = termios.tcgetattr(0)
+        try:
+            tty.setcbreak(0)
+            print("\033[?2004h", end="")
+            status("idle")
+            while True:
+                prompt = read_turn()
+                if not prompt:
+                    continue
+                if prompt == "/exit":
+                    break
+                status("working")
+                record(log, "user", prompt)
+                try:
+                    session, reply = run_turn(prompt, sys.argv[1], session, patch)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    # Never forward raw provider diagnostics or credentials.
+                    reply = f"DSH_FAILED: {type(exc).__name__}. Check the workspace before retrying."
+                record(log, "assistant", reply)
+                print("".join(c for c in reply if c.isprintable() or c == "\n"), flush=True)
+                status("done")
+        except (EOFError, KeyboardInterrupt):
+            pass
+        finally:
+            termios.tcsetattr(0, termios.TCSANOW, saved)
+            print("\033[?2004l", end="")
+            status("clear")
+
+
+if __name__ == "__main__":
+    main()

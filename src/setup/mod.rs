@@ -389,7 +389,7 @@ impl Env {
         let mut missing = Vec::new();
         for &kind in config::KINDS {
             let name = herdr_integration_name(kind);
-            if self.cli_installed(kind) && !current.iter().any(|c| c == name) {
+            if !name.is_empty() && self.cli_installed(kind) && !current.iter().any(|c| c == name) {
                 missing.push(kind);
             }
         }
@@ -1403,7 +1403,7 @@ pub fn run_install(
     if !config::KINDS.iter().any(|k| env.cli_installed(k)) {
         let _ = writeln!(
             stderr,
-            "huddle install: none of claude, codex, kimi, grok, agy or cursor-agent is installed; install a coding agent first."
+            "huddle install: none of claude, codex, kimi, grok, agy, cursor-agent or dsh is installed; install a coding agent first."
         );
         return 1;
     }

@@ -10,6 +10,7 @@ pub fn display_name(kind: &str) -> &str {
         "grok" => "Grok",
         "agy" => "Antigravity",
         "cursor" => "Cursor Agent",
+        "dsh" => "DSH",
         _ => kind,
     }
 }

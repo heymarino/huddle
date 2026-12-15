@@ -52,6 +52,20 @@
       "use": "Cursor Agent for focused implementation and testing using the CLI's configured model and permissions."
     },
     {
+      "name": "dsh",
+      "kind": "dsh",
+      "args": ["execute"],
+      "after_start": [],
+      "use": "DeepSeek Harness for scoped workspace changes and tests."
+    },
+    {
+      "name": "dsh-review",
+      "kind": "dsh",
+      "args": ["review"],
+      "after_start": [],
+      "use": "Read-only review with DeepSeek Harness."
+    },
+    {
       "name": "kimi",
       "kind": "kimi",
       "args": [

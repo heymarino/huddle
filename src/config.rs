@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const MAIN_KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy"];
-pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy", "cursor"];
+pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy", "cursor", "dsh"];
 pub const DEFAULT_MAX_CHILDREN: i64 = 4;
 pub const DEFAULT_MAX_SUBAGENTS: i64 = 10;
 
@@ -312,6 +312,34 @@ fn opt_str_array(
 
 /// Locates the executable for a supported CLI kind on PATH or known user install dirs.
 pub fn find_cli(kind: &str) -> Option<PathBuf> {
+    if kind == "dsh" {
+        if cfg!(windows) {
+            return None;
+        }
+        // Allow a separately installed adapter. Never auto-run a hook from the project cwd.
+        if let Some(bin) = look_path("huddle-dsh") {
+            return Some(bin);
+        }
+        look_path("dsh")?;
+        look_path("python3")?;
+        let exe = env::current_exe().ok()?;
+        let bin = exe.parent()?;
+        let mut candidates = Vec::new();
+        // Installed: <skill>/bin/[platform/]huddle. Cargo: <repo>/target/[triple/]debug/huddle.
+        for dir in bin.ancestors().take(3) {
+            if let Some(root) = dir.parent() {
+                if dir.ends_with("bin") {
+                    candidates.push(root.join("hooks/huddle-dsh"));
+                } else if dir.ends_with("target") {
+                    candidates.push(root.join("huddle/hooks/huddle-dsh"));
+                }
+            }
+        }
+        if let Ok(home) = paths::home_dir() {
+            candidates.push(home.join(".agents/skills/huddle/hooks/huddle-dsh"));
+        }
+        return candidates.into_iter().find(|path| is_executable(path));
+    }
     if kind == "cursor" {
         return ["cursor-agent", "agent"].iter()
             .filter_map(|name| find_executable(name))
@@ -494,11 +522,14 @@ mod tests {
         let cfg = load_file(&p).expect("huddle/agents.json must load cleanly");
         assert_eq!(
             cfg.profile_order,
-            vec!["claude", "codex", "cursor", "kimi", "kimi-scan", "grok", "agy", "agy-boost", "agy-swarm"]
+            vec!["claude", "codex", "cursor", "dsh", "dsh-review", "kimi", "kimi-scan", "grok", "agy", "agy-boost", "agy-swarm"]
         );
+        assert!(!cfg.mains.contains_key("dsh"));
+        assert_eq!(cfg.profiles["dsh"].args, ["execute"]);
+        assert_eq!(cfg.profiles["dsh-review"].args, ["review"]);
         assert!(!cfg.mains.contains_key("cursor"));
         assert!(cfg.profiles["cursor"].args.is_empty());
-        for (cli, profile) in [("cursor", ""), ("", "cursor")] {
+        for (cli, profile) in [("cursor", ""), ("", "cursor"), ("dsh", ""), ("", "dsh-review")] {
             assert!(crate::command_layer::resolve_main_start_profile(&cfg, cli, profile).is_err());
         }
         assert_eq!(cfg.limits.max_children, 4);

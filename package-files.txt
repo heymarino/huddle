@@ -5,3 +5,4 @@ agents.json
 herdr-plugin.toml
 references/setup.md
 hooks/cursor-hc-status.sh
+hooks/huddle-dsh

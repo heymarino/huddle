@@ -9,7 +9,7 @@ const CODEX_HOOK_BLOCKER: &str = "Codex asks to trust a hook; your user opens co
 const KIMI_FALLBACK_MODEL: &str = "kimi-code/k3.1-pro";
 
 pub fn instructions_flag(kind: &str) -> bool {
-    !matches!(kind, "kimi" | "agy" | "cursor")
+    !matches!(kind, "kimi" | "agy" | "cursor" | "dsh")
 }
 
 pub fn needs_marker(kind: &str) -> bool {
